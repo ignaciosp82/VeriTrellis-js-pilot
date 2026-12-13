@@ -1,0 +1,11 @@
+[paths]
+mappings = ["test-mappings.yaml"]
+
+[security]
+execution_mode = "local"
+allow_network = true
+
+[profiles.negative-discount]
+selector = "negative-discount"
+command = ["node", "--test", "discount.test.mjs"]
+timeout_seconds = 30

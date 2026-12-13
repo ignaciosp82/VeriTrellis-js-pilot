@@ -1,0 +1,5 @@
+requirements:
+  - id: DIS-001
+    criteria:
+      - id: DIS-001-01
+        tests: [negative-discount]

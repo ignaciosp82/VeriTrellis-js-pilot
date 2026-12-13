@@ -65,7 +65,7 @@ jobs:
              $t.evidence[] | select(.result == "PASSED") |
              [$r.id, $c.id, .profile, $t.selector]] as $passed |
             all($plan[0].checks[]; [.requirement, .criterion, .profile, .selector] as $key |
-              $passed | index($key) != null)
+              any($passed[]; . == $key))
           ' "$RUNNER_TEMP/vt-report.json"
       - uses: actions/upload-artifact@v4
         if: always()

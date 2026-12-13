@@ -1,0 +1,77 @@
+name: Verify with VeriTrellis
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  VT_VERSION: v0.2.0-rc.1
+  VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis-js-pilot
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install verified VeriTrellis
+        env:
+          GH_TOKEN: ${{ secrets.VT_RELEASE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          archive="vt_${VT_VERSION#v}_linux_amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/vt-download" "$RUNNER_TEMP/vt-bin"
+          cd "$RUNNER_TEMP/vt-download"
+          gh release download "$VT_VERSION" --repo "$VT_RELEASE_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS.txt
+          awk -v file="$archive" '$2 == file { print; count++ } END { if (count != 1) exit 1 }' SHA256SUMS.txt > selected.sha256
+          sha256sum --check --strict selected.sha256
+          tar -xzf "$archive" -C "$RUNNER_TEMP/vt-bin" vt
+          version=$("$RUNNER_TEMP/vt-bin/vt" --version)
+          [[ "$version" == "vt $VT_VERSION ("* ]]
+          echo "$RUNNER_TEMP/vt-bin" >> "$GITHUB_PATH"
+      - name: Import and verify
+        run: |
+          set -euo pipefail
+          vt init
+          vt requirements import --apply
+          vt verify --all --dry-run --format json > "$RUNNER_TEMP/vt-plan.json"
+          approval=$(jq -er '.approval | select(length > 0)' "$RUNNER_TEMP/vt-plan.json")
+          vt verify --all --approve "$approval"
+      - name: Report verification evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          if ! command -v vt >/dev/null || [[ ! -s "$RUNNER_TEMP/vt-plan.json" ]]; then
+            echo "### VeriTrellis: no runnable verification plan" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          vt report --format json > "$RUNNER_TEMP/vt-report.json"
+          vt report --format html > "$RUNNER_TEMP/vt-report.html"
+          {
+            echo "### VeriTrellis verification"
+            jq -r '.summary.current_test_outcomes | to_entries[] | "- \(.key): \(.value)"' "$RUNNER_TEMP/vt-report.json"
+            jq -r '"- Excluded checks: \(.excluded | length)"' "$RUNNER_TEMP/vt-plan.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -e --slurpfile plan "$RUNNER_TEMP/vt-plan.json" '
+            [.requirements[] as $r | $r.criteria[] as $c | $c.checks[] as $t |
+             $t.evidence[] | select(.result == "PASSED") |
+             [$r.id, $c.id, .profile, $t.selector]] as $passed |
+            all($plan[0].checks[]; [.requirement, .criterion, .profile, .selector] as $key |
+              $passed | index($key) != null)
+          ' "$RUNNER_TEMP/vt-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vt-verification
+          path: |
+            ${{ runner.temp }}/vt-plan.json
+            ${{ runner.temp }}/vt-report.json
+            ${{ runner.temp }}/vt-report.html

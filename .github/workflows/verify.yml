@@ -11,9 +11,17 @@ env:
   VT_VERSION: v0.2.0-rc.1
   VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis-js-pilot
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ (github.head_ref || github.ref_name) == 'demo/failing-discount' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-15"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -22,24 +30,60 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install verified VeriTrellis
         env:
           GH_TOKEN: ${{ secrets.VT_RELEASE_TOKEN || github.token }}
         run: |
-          set -euo pipefail
-          archive="vt_${VT_VERSION#v}_linux_amd64.tar.gz"
-          mkdir -p "$RUNNER_TEMP/vt-download" "$RUNNER_TEMP/vt-bin"
-          cd "$RUNNER_TEMP/vt-download"
-          gh release download "$VT_VERSION" --repo "$VT_RELEASE_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS.txt
-          awk -v file="$archive" '$2 == file { print; count++ } END { if (count != 1) exit 1 }' SHA256SUMS.txt > selected.sha256
-          sha256sum --check --strict selected.sha256
-          tar -xzf "$archive" -C "$RUNNER_TEMP/vt-bin" vt
-          version=$("$RUNNER_TEMP/vt-bin/vt" --version)
-          [[ "$version" == "vt $VT_VERSION ("* ]]
-          echo "$RUNNER_TEMP/vt-bin" >> "$GITHUB_PATH"
+          python - <<'PY'
+          import hashlib
+          import os
+          import platform
+          import subprocess
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          version = os.environ['VT_VERSION']
+          system = platform.system().lower()
+          machine = {'x86_64': 'amd64', 'amd64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine().lower()]
+          extension = 'zip' if system == 'windows' else 'tar.gz'
+          archive = f'vt_{version.removeprefix("v")}_{system}_{machine}.{extension}'
+          download = Path(os.environ['RUNNER_TEMP']) / 'vt-download'
+          download.mkdir()
+          subprocess.run(['gh', 'release', 'download', version, '--repo', os.environ['VT_RELEASE_REPOSITORY'],
+                          '--pattern', archive, '--pattern', 'SHA256SUMS.txt'], cwd=download, check=True)
+          rows = [line.split() for line in (download / 'SHA256SUMS.txt').read_text().splitlines()]
+          expected = [digest for digest, name in rows if name == archive]
+          with (download / archive).open('rb') as package:
+              actual = hashlib.file_digest(package, 'sha256').hexdigest()
+          if expected != [actual]:
+              raise SystemExit(f'SHA-256 check failed for {archive}')
+          print(f'SHA-256 verified for {archive}')
+
+          binary_dir = download.parent / 'vt-bin'
+          binary_dir.mkdir()
+          binary = binary_dir / ('vt.exe' if system == 'windows' else 'vt')
+          if system == 'windows':
+              with zipfile.ZipFile(download / archive) as bundle:
+                  binary.write_bytes(bundle.read(binary.name))
+          else:
+              with tarfile.open(download / archive, 'r:gz') as bundle:
+                  with bundle.extractfile(binary.name) as executable:
+                      binary.write_bytes(executable.read())
+              binary.chmod(0o755)
+          identity = subprocess.check_output([str(binary), '--version'], text=True).strip()
+          if not identity.startswith(f'vt {version} ('):
+              raise SystemExit(f'Unexpected executable version: {identity}')
+          with Path(os.environ['GITHUB_PATH']).open('a', encoding='utf-8') as github_path:
+              print(binary_dir, file=github_path)
+          PY
       - name: Import and verify
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP"); fi
           vt init
           vt requirements import --apply
           vt verify --all --dry-run --format json > "$RUNNER_TEMP/vt-plan.json"
@@ -49,6 +93,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP"); fi
           if ! command -v vt >/dev/null || [[ ! -s "$RUNNER_TEMP/vt-plan.json" ]]; then
             echo "### VeriTrellis: no runnable verification plan" >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -64,13 +109,14 @@ jobs:
             [.requirements[] as $r | $r.criteria[] as $c | $c.checks[] as $t |
              $t.evidence[] | select(.result == "PASSED") |
              [$r.id, $c.id, .profile, $t.selector]] as $passed |
+            ($plan[0].checks | length > 0) and
             all($plan[0].checks[]; [.requirement, .criterion, .profile, .selector] as $key |
               any($passed[]; . == $key))
           ' "$RUNNER_TEMP/vt-report.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: vt-verification
+          name: vt-verification-${{ matrix.runner }}
           path: |
             ${{ runner.temp }}/vt-plan.json
             ${{ runner.temp }}/vt-report.json

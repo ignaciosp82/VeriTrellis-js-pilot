@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  VT_VERSION: v0.3.0
-  VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis-js-pilot
+  VT_VERSION: v0.4.0-rc.1
+  VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis
 
 defaults:
   run:

@@ -1,4 +1,4 @@
-"""Verify a GitHub Actions checkout with vt and summarize its reports."""
+"""Verify a CI checkout with vt and summarize its reports."""
 
 import argparse
 import html
@@ -45,11 +45,23 @@ def all_current_checks_pass(plan, report):
     return bool(selected) and selected <= passed
 
 
-def verify(directory, pull_request):
+def comparison_base(env):
+    if env.get("CI_PIPELINE_SOURCE") == "merge_request_event":
+        event_type = env.get("CI_MERGE_REQUEST_EVENT_TYPE")
+        if event_type in ("merged_result", "merge_train"):
+            return "HEAD^1"
+        base = env.get("CI_MERGE_REQUEST_DIFF_BASE_SHA", "")
+        if not re.fullmatch(r"[a-fA-F0-9]{40}", base):
+            raise ValueError("GitLab merge request requires CI_MERGE_REQUEST_DIFF_BASE_SHA")
+        return base
+    return "HEAD^1" if env.get("GITHUB_EVENT_NAME") == "pull_request" else ""
+
+
+def verify(directory, base_revision):
     base = ""
-    if pull_request:
+    if base_revision:
         head = git("rev-parse", "HEAD")
-        base = git("rev-parse", "HEAD^1")
+        base = git("rev-parse", "--verify", "--end-of-options", base_revision + "^{commit}")
         baseline = subprocess.run(["git", "show", f"{base}:veritrellis.toml"], text=True,
                                   capture_output=True, check=False)
         config = Path("veritrellis.toml")
@@ -99,7 +111,7 @@ def summarize(report, plan, pull_request, artifact_url):
             reason = report.get("comparison_issue", "")
             lines.append(markdown_text(reason) if reason else "Evolution is unavailable in this report.")
         else:
-            lines.append(f"Base `{markdown_text(evolution['base'])}` → proposed merge `{markdown_text(evolution['head'])}`")
+            lines.append(f"Base `{markdown_text(evolution['base'])}` → proposed revision `{markdown_text(evolution['head'])}`")
             lines.append("")
             for state, count in sorted(evolution["counts"].items()):
                 lines.append(f"- {markdown_text(state)}: {count}")
@@ -130,14 +142,19 @@ def main():
     parser.add_argument("command", choices=("verify", "summary"))
     parser.add_argument("--directory", type=Path, default=Path(os.environ.get("RUNNER_TEMP", ".")))
     args = parser.parse_args()
-    pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    merge_request = os.environ.get("CI_PIPELINE_SOURCE") == "merge_request_event"
+    pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or merge_request
     if args.command == "verify":
-        return 0 if verify(args.directory, pull_request) else 1
+        return 0 if verify(args.directory, comparison_base(os.environ)) else 1
     report = read_json(args.directory / "vt-report.json")
     plan = read_json(args.directory / "vt-plan.json")
     summary = summarize(report, plan, pull_request, os.environ.get("VT_ARTIFACT_URL", ""))
-    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
-        output.write(summary)
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with Path(summary_path).open("a", encoding="utf-8") as output:
+            output.write(summary)
+    else:
+        (args.directory / "vt-summary.md").write_text(summary, encoding="utf-8")
     print(summary, end="")
     return 0
 

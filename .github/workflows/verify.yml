@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  VT_VERSION: v0.2.0
-  VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis-js-pilot
+  VT_VERSION: v0.4.0
+  VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis
 
 defaults:
   run:
@@ -20,13 +20,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ (github.head_ref || github.ref_name) == 'demo/failing-discount' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-15"]') }}
+        runner: ${{ (github.event_name == 'pull_request' || github.ref_name == 'demo/failing-discount') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-15"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -80,44 +81,20 @@ jobs:
           with Path(os.environ['GITHUB_PATH']).open('a', encoding='utf-8') as github_path:
               print(binary_dir, file=github_path)
           PY
-      - name: Import and verify
-        run: |
-          set -euo pipefail
-          if [[ "$RUNNER_OS" == Windows ]]; then RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP"); fi
-          vt init
-          vt requirements import --apply
-          vt verify --all --dry-run --format json > "$RUNNER_TEMP/vt-plan.json"
-          approval=$(jq -er '.approval | select(length > 0)' "$RUNNER_TEMP/vt-plan.json")
-          vt verify --all --approve "$approval"
-      - name: Report verification evidence
-        if: always()
-        run: |
-          set -euo pipefail
-          if [[ "$RUNNER_OS" == Windows ]]; then RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP"); fi
-          if ! command -v vt >/dev/null || [[ ! -s "$RUNNER_TEMP/vt-plan.json" ]]; then
-            echo "### VeriTrellis: no runnable verification plan" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          vt report --format json > "$RUNNER_TEMP/vt-report.json"
-          vt report --format html > "$RUNNER_TEMP/vt-report.html"
-          {
-            echo "### VeriTrellis verification"
-            jq -r '.summary.current_test_outcomes | to_entries[] | "- \(.key): \(.value)"' "$RUNNER_TEMP/vt-report.json"
-            jq -r '"- Excluded checks: \(.excluded | length)"' "$RUNNER_TEMP/vt-plan.json"
-          } >> "$GITHUB_STEP_SUMMARY"
-          jq -e --slurpfile plan "$RUNNER_TEMP/vt-plan.json" '
-            [.requirements[] as $r | $r.criteria[] as $c | $c.checks[] as $t |
-             $t.evidence[] | select(.result == "PASSED") |
-             [$r.id, $c.id, .profile, $t.selector]] as $passed |
-            ($plan[0].checks | length > 0) and
-            all($plan[0].checks[]; [.requirement, .criterion, .profile, .selector] as $key |
-              any($passed[]; . == $key))
-          ' "$RUNNER_TEMP/vt-report.json"
+      - name: Verify and report
+        run: python ci_verify.py verify
       - uses: actions/upload-artifact@v4
+        id: evidence
         if: always()
         with:
           name: vt-verification-${{ matrix.runner }}
           path: |
             ${{ runner.temp }}/vt-plan.json
+            ${{ runner.temp }}/vt-base-plan.json
             ${{ runner.temp }}/vt-report.json
             ${{ runner.temp }}/vt-report.html
+      - name: Publish verification summary
+        if: always()
+        env:
+          VT_ARTIFACT_URL: ${{ steps.evidence.outputs.artifact-url }}
+        run: python ci_verify.py summary

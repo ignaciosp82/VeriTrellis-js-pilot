@@ -93,6 +93,8 @@ jobs:
             ${{ runner.temp }}/vt-base-plan.json
             ${{ runner.temp }}/vt-report.json
             ${{ runner.temp }}/vt-report.html
+            ${{ runner.temp }}/vt-gate.json
+            ${{ runner.temp }}/vt-badges/
       - name: Publish verification summary
         if: always()
         env:

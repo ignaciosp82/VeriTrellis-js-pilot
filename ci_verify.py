@@ -35,14 +35,15 @@ def verify_revision(plan_path):
     return bool(approval) and vt("verify", "--all", "--approve", approval)
 
 
-def all_current_checks_pass(plan, report):
-    selected = {(check["requirement"], check["criterion"], check["profile"], check["selector"])
-                for check in plan.get("checks", [])}
-    passed = {(req["id"], criterion["id"], evidence["profile"], check["selector"])
-              for req in report.get("requirements", []) for criterion in req["criteria"]
-              for check in criterion["checks"] for evidence in check["evidence"]
-              if evidence["result"] == "PASSED"}
-    return bool(selected) and selected <= passed
+GATE_RESULTS = ("PASSED", "FAILED", "INDETERMINATE")
+
+
+def gate_decision(exit_code, decision, badge):
+    """Return the gate result when the exit code, the gate JSON and the gate badge agree."""
+    result = decision.get("result")
+    if exit_code not in (0, 1, 2) or result != GATE_RESULTS[exit_code] or badge.get("message") != result.lower():
+        return ""
+    return result
 
 
 def comparison_base(env):
@@ -54,14 +55,22 @@ def comparison_base(env):
         if not re.fullmatch(r"[a-fA-F0-9]{40}", base):
             raise ValueError("GitLab merge request requires CI_MERGE_REQUEST_DIFF_BASE_SHA")
         return base
-    return "HEAD^1" if env.get("GITHUB_EVENT_NAME") == "pull_request" else ""
+    return "HEAD^1"
 
 
-def verify(directory, base_revision):
-    base = ""
-    if base_revision:
+def resolve_base(base_revision):
+    resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options",
+                               base_revision + "^{commit}"], text=True, capture_output=True, check=False)
+    if resolved.returncode:
+        print(f"Base revision {base_revision} is unavailable. The gate cannot confirm regressions.", flush=True)
+        return ""
+    return resolved.stdout.strip()
+
+
+def verify(directory, base_revision, policy):
+    base = resolve_base(base_revision) if base_revision else ""
+    if base:
         head = git("rev-parse", "HEAD")
-        base = git("rev-parse", "--verify", "--end-of-options", base_revision + "^{commit}")
         baseline = subprocess.run(["git", "show", f"{base}:veritrellis.toml"], text=True,
                                   capture_output=True, check=False)
         config = Path("veritrellis.toml")
@@ -81,13 +90,21 @@ def verify(directory, base_revision):
         else:
             print("The revisions do not share a VeriTrellis database configuration. No baseline batch was run.", flush=True)
 
-    plan_path = directory / "vt-plan.json"
-    passed = verify_revision(plan_path)
-    report_path = directory / "vt-report.json"
+    if not verify_revision(directory / "vt-plan.json"):
+        print("Verification of the proposed revision did not pass. The quality gate decides the result.", flush=True)
     revision = ["--base", base] if base else []
-    json_ok = vt("report", "--format", "json", *revision, output=report_path)
+    json_ok = vt("report", "--format", "json", *revision, output=directory / "vt-report.json")
     html_ok = vt("report", "--format", "html", *revision, output=directory / "vt-report.html")
-    return passed and json_ok and html_ok and all_current_checks_pass(read_json(plan_path), read_json(report_path))
+    gate_path = directory / "vt-gate.json"
+    with gate_path.open("w", encoding="utf-8") as stream:
+        exit_code = subprocess.run(["vt", "gate", "--policy", str(policy), "--format", "json", *revision],
+                                   stdout=stream, check=False).returncode
+    badges = directory / "vt-badges"
+    badges_ok = vt("badges", "--output", str(badges), "--policy", str(policy),
+                   "--report-url", "../vt-report.html", *revision)
+    result = gate_decision(exit_code, read_json(gate_path), read_json(badges / "gate.json"))
+    print(f"Quality gate: {result or 'unavailable'} (vt gate exit {exit_code})", flush=True)
+    return json_ok and html_ok and badges_ok and result == "PASSED"
 
 
 def markdown_text(value):
@@ -95,7 +112,21 @@ def markdown_text(value):
                   html.escape(" ".join(str(value).split())))
 
 
-def summarize(report, plan, pull_request, artifact_url):
+def summarize_gate(decision):
+    lines = ["", "#### Quality gate", ""]
+    if not decision.get("result"):
+        return lines + ["No quality gate decision was produced."]
+    lines.extend([f"Decision: **{markdown_text(decision['result'])}**", "",
+                  "| Rule | Threshold | Observed | Result | Reason |", "|---|---|---|---|---|"])
+    for rule in decision.get("rules", []):
+        observed = "—" if rule.get("observed") is None else f"{rule['observed']:g}"
+        result = rule["result"] + (" (waived)" if rule.get("waived") else "")
+        cells = (rule["name"], rule["threshold"], observed, result, rule.get("reason", ""))
+        lines.append("| " + " | ".join(map(markdown_text, cells)) + " |")
+    return lines
+
+
+def summarize(report, plan, pull_request, artifact_url, decision=None):
     lines = ["### VeriTrellis verification", ""]
     if not report:
         lines.append("No verification report was produced.")
@@ -132,8 +163,9 @@ def summarize(report, plan, pull_request, artifact_url):
                                  *outcomes, change.get("reason", ""))
                         lines.append("| " + " | ".join(map(markdown_text, cells)) + " |")
 
+    lines.extend(summarize_gate(decision or {}))
     if artifact_url and urlsplit(artifact_url).scheme == "https":
-        lines.extend(["", f"[Download the full HTML and JSON reports](<{artifact_url}>)"])
+        lines.extend(["", f"[Download the full HTML and JSON reports, gate decision and badges](<{artifact_url}>)"])
     return "\n".join(lines) + "\n"
 
 
@@ -141,14 +173,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("verify", "summary"))
     parser.add_argument("--directory", type=Path, default=Path(os.environ.get("RUNNER_TEMP", ".")))
+    parser.add_argument("--policy", type=Path, default=Path("release.toml"))
     args = parser.parse_args()
     merge_request = os.environ.get("CI_PIPELINE_SOURCE") == "merge_request_event"
     pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request" or merge_request
     if args.command == "verify":
-        return 0 if verify(args.directory, comparison_base(os.environ)) else 1
+        return 0 if verify(args.directory, comparison_base(os.environ), args.policy) else 1
     report = read_json(args.directory / "vt-report.json")
     plan = read_json(args.directory / "vt-plan.json")
-    summary = summarize(report, plan, pull_request, os.environ.get("VT_ARTIFACT_URL", ""))
+    decision = read_json(args.directory / "vt-gate.json")
+    summary = summarize(report, plan, pull_request, os.environ.get("VT_ARTIFACT_URL", ""), decision)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with Path(summary_path).open("a", encoding="utf-8") as output:

@@ -1,0 +1,3 @@
+[quality_gates]
+minimum_verified_percentage = 100
+maximum_regressions = 0

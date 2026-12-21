@@ -1,7 +1,20 @@
 # VeriTrellis JavaScript pilot
 
-This example uses Node's built-in test runner and maps a discount scenario to one verification profile.
+This project checks that a negative discount raises a `RangeError`. The [mapping](test-mappings.yaml) links scenario `DIS-001-01` to the Node.js test selected by [veritrellis.toml](veritrellis.toml).
 
-Copy the workflow in `.github/workflows/verify.yml` into your repository and set `VT_VERSION` and `VT_RELEASE_REPOSITORY`. For a public release or a private release in the current repository, use the built-in Actions token. For a different private source repository, supply a narrowly scoped, read-only `VT_RELEASE_TOKEN`, or mirror the original archive and checksum manifest as same-repository release assets. The workflow runner is Linux x64 and the checked-out project should commit its `veritrellis.toml`, specs and test mappings.
+## What the workflow checks
 
-The job installs the verified executable into runner temporary storage, verifies on a clean revision, and uploads the HTML and JSON reports. The profiles may require project-specific runtime setup. This example uses a local trusted Node command.
+The [GitHub Actions workflow](.github/workflows/verify.yml) downloads the pinned VeriTrellis package and verifies its SHA-256 digest. The [CI helper](ci_verify.py) records evidence and evaluates [release.toml](release.toml). The job summary links to the plans, HTML and JSON reports, gate decision and badges.
+
+| Run | Platform | Expected result |
+| --- | --- | --- |
+| Push to `main` | Linux, Windows and macOS | All three jobs pass. |
+| Push to `demo/failing-discount` | Linux | The negative discount test fails and the gate reports `FAILED`. |
+| [Regression PR](https://github.com/ignaciosp82/VeriTrellis-js-pilot/pull/1) | Linux | `REGRESSION` with a passing base and failing proposed revision. |
+| [Recovery PR](https://github.com/ignaciosp82/VeriTrellis-js-pilot/pull/2) | Linux | `FIXED` with a failing base and passing proposed revision. |
+
+The two PRs stay open for repeatable release checks. An installation or execution error is not evidence of a regression.
+
+## Reuse the example
+
+Copy the workflow, `ci_verify.py` and `release.toml`, then configure your own requirements, mappings and verification profiles. See [the downstream guide](https://github.com/ignaciosp82/VeriTrellis/tree/main/examples/downstream-js) for setup instructions and the GitLab CI template.

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  VT_VERSION: v0.8.0-rc.2
+  VT_VERSION: v0.8.0
   VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis
 
 defaults:

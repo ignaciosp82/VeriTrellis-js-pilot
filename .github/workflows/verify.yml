@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  VT_VERSION: v0.9.0
+  VT_VERSION: v0.10.0
   VT_RELEASE_REPOSITORY: ignaciosp82/VeriTrellis
 
 defaults:
@@ -20,18 +20,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ (github.event_name == 'pull_request' || github.ref_name == 'demo/failing-discount') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-15"]') }}
+        runner: ${{ (github.event_name == 'pull_request' || github.ref_name == 'demo/failing-discount') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-26"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Install verified VeriTrellis
@@ -83,7 +83,7 @@ jobs:
           PY
       - name: Verify and report
         run: python ci_verify.py verify
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         id: evidence
         if: always()
         with:
